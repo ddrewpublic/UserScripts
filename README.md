@@ -6,6 +6,7 @@ Small browser enhancements and quality-of-life improvements. Install [Tampermonk
 | --- | --- | --- |
 | [ChatGPT Beacon Banner Auto-Dismiss](ChatGPT_Beacon_Banner_Auto-Dismiss-0.2.0.user.js) | Dismisses ChatGPT beacon banners. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Beacon_Banner_Auto-Dismiss-0.2.0.user.js) |
 | [ChatGPT Bottom Area Resizer](ChatGPT_Bottom_Area_Resizer_v0.06.js) | Adds a draggable handle to resize the ChatGPT input area. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Bottom_Area_Resizer_v0.06.js) |
+| [ChatGPT Chat Bulk Select & Delete](ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js) | Select specific sidebar conversations and delete them only after typed confirmation; stops on errors. | [Install after public release](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js) |
 | [ChatGPT Library Bulk Select](ChatGPT_Library_Bulk_Select-0.1.0.user.js) | Select or clear items in ChatGPT's Library/Space All view, including loaded and scrolled items; never deletes anything. | [Install / update](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js) |
 | [ChatGPT Conversation Compact Export](ChatGPT_conversation_compact_export-0.0.1.user.js) | Export complete saved conversations as HTML, JSON, readable JSON/TXT, or deduplicated work archives. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_conversation_compact_export-0.0.1.user.js) |
 | [ChatGPT Stream Capture](ChatGPT_Stream_Capture-1.1.user.js) | Captures visible ChatGPT text snapshots and exports JSON. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Stream_Capture-1.1.user.js) |
@@ -16,6 +17,25 @@ Small browser enhancements and quality-of-life improvements. Install [Tampermonk
 
 Install links use the public distribution repository, `ddrewpublic/UserScripts`.
 
+
+
+## ChatGPT Chat Bulk Select & Delete
+
+[Source](ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js) · [Public install/update URL (after release)](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js)
+
+**Safety:** Deleting a chat cannot be undone. Test on one unimportant conversation before attempting a larger batch. The script uses ChatGPT's same-origin, undocumented conversation API and may need maintenance when ChatGPT changes it. It never auto-deletes chats.
+
+### Usage
+
+1. Install the userscript in Firefox/Tampermonkey and open `https://chatgpt.com/` with the chat sidebar expanded.
+2. Tick specific conversation checkboxes, or use **Select loaded** to select only chats represented in the current sidebar DOM. Scroll to load additional conversations if necessary. Previously selected conversation IDs remain selected while scrolling.
+3. Use **Clear selection** to reset, or **Delete (N)** to review the count and a sample of the titles. Type **DELETE** to confirm.
+4. Keep the browser tab open while deletion proceeds one conversation at a time. **Stop** halts between requests; the **×** button dismisses the panel until reload.
+5. Reload ChatGPT after completion to refresh the sidebar. If no chats are detected, click **Copy diagnostics** and share its counts; no console commands are required.
+
+The maximum is **100 selected chats per batch**, with a 900 ms delay between deletion requests. The script stops on API errors or rate limits, reports how many requests succeeded, and preserves unsuccessful/unprocessed selections. It retrieves the browser session token only after confirmation; the token stays in memory and is sent solely to ChatGPT.
+
+**Release process:** The userscript `@updateURL` and `@downloadURL` refer to the public `ddrewpublic/UserScripts` repository. Merge and publish the script and README publicly before expecting automatic Tampermonkey installation or updates. The private PR is a development build, not a public release. Automated tests cover selector parsing, mock sidebar selection, deletion confirmation, API payloads and stop-on-failure behaviour; a live Firefox/Tampermonkey smoke test remains necessary.
 
 ## ChatGPT Library Bulk Select
 
