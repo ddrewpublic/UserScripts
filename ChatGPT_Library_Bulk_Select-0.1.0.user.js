@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Library Bulk Select (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.2
+// @version      0.1.3
 // @description  Quickly select or clear Library items, with optional scroll-and-select. Never deletes anything.
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
@@ -22,7 +22,8 @@
     // ChatGPT is a single-page app. Restrict the toolbar to the Library,
     // not chats, images or the Recently deleted view.
     const CONFIG = Object.freeze({
-        rowSelector: '[data-page-table-selectable-row="true"]',
+        // Space's All view uses ARIA rows instead of the legacy attribute.
+        rowSelector: '[data-page-table-selectable-row="true"], [role="row"][aria-selected]',
         headerSelector: '[data-testid="artifacts-surface-library-list-header"]',
         checkboxSelector: 'input[type="checkbox"], [role="checkbox"]',
         clickDelayMs: 65,
@@ -93,8 +94,16 @@
     }
 
     function itemCheckbox(row) {
-        return [...row.querySelectorAll(CONFIG.checkboxSelector)]
-            .find(element => enabled(element) && visible(element)) || null;
+        // Space item controls are BUTTON[role=checkbox], with a "Select <item>"
+        // label. The control can be hidden until hover; do not filter by
+        // visible() and never click the surrounding row (which may open it).
+        const choices = [...row.querySelectorAll(CONFIG.checkboxSelector)]
+            .filter(element => enabled(element) && element.isConnected);
+        return choices.find(element =>
+            element.getAttribute('role') === 'checkbox' &&
+            /^Select\s+(?!all\b)/i.test(element.getAttribute('aria-label') || '')
+        ) || choices.find(element => element.matches('input[type="checkbox"]'))
+            || choices[0] || null;
     }
 
     function namedSelectAll(element) {
@@ -141,22 +150,45 @@
 
     async function applyRows(wanted) {
         let clicks = 0;
-        // Re-query after each interaction: React may replace the row DOM nodes.
-        const attempted = new WeakSet();
+
+        // Re-query on each iteration because React may replace DOM nodes.
         while (!stopped && isLibrary() && clicks < CONFIG.maxRowClicks) {
-            const row = rows().find(item => rowIsSelected(item) !== wanted && !attempted.has(item));
+            const row = rows().find(item => rowIsSelected(item) !== wanted);
             if (!row) break;
-            attempted.add(row);
             const checkbox = itemCheckbox(row);
             if (!checkbox) {
-                // Clicking a bare row can open the file. Never do that.
-                throw new Error('A file row has no selectable checkbox. Enter selection mode in Library first.');
+                throw new Error('A displayed item has no selectable checkbox. Stopped.');
             }
+
+            const name = row.getAttribute('aria-label');
             checkbox.click();
             clicks++;
-            if (clicks % 10 === 0) setStatus(`Updated ${clicks} item selections…`);
-            await sleep(CONFIG.clickDelayMs);
+
+            // Wait for observable ARIA state rather than assuming that a
+            // programmatic click was accepted by the application.
+            let confirmed = false;
+            for (let attempt = 0; attempt < 20 && !stopped; attempt++) {
+                await sleep(CONFIG.clickDelayMs);
+                const current = row.isConnected ? row : (
+                    name ? rows().find(item => item.getAttribute('aria-label') === name) : null
+                );
+                if (current && rowIsSelected(current) === wanted) {
+                    confirmed = true;
+                    break;
+                }
+            }
+            if (!confirmed && !stopped) {
+                throw new Error(
+                    'Selection state did not change for ' +
+                    (name || 'an unnamed item') + '. Stopped without more clicks.'
+                );
+            }
+
+            if (clicks % 10 === 0) {
+                setStatus(`Confirmed ${clicks} selection changes…`);
+            }
         }
+
         if (clicks >= CONFIG.maxRowClicks) {
             throw new Error(`Stopped at the safety limit of ${CONFIG.maxRowClicks} row clicks.`);
         }
@@ -165,7 +197,7 @@
 
     async function selectLoaded() {
         const initial = rows();
-        if (!initial.length) throw new Error('No loaded Library rows were found. Switch to Library list view.');
+        if (!initial.length) throw new Error('No selectable rows detected. Use the All artifacts list view.');
         if (initial.every(rowIsSelected)) return 0;
 
         // Prefer ChatGPT's native Select all checkbox; this is significantly
