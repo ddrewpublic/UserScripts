@@ -21,14 +21,15 @@ Install links use the public distribution repository, `ddrewpublic/UserScripts`.
 
 [Source](ChatGPT_Library_Bulk_Select-0.1.0.user.js) · [Install or update from public distribution](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js)
 
-**Current published userscript version: `0.1.3`**. The filename remains `ChatGPT_Library_Bulk_Select-0.1.0.user.js` for link compatibility; compare the `@version` metadata when checking installed and remote releases.
+The filename remains `ChatGPT_Library_Bulk_Select-0.1.0.user.js` for link compatibility. Check `@version` in the script metadata for the current release; the filename does **not** indicate its version.
 
 ### Use
 
 1. Install Tampermonkey and use the **Install / update** link above in Firefox.
 2. Open [ChatGPT's All artifacts view](https://chatgpt.com/space?artifact=all) and switch to List view. Legacy `/library` pages are also matched.
 3. Use **Select loaded**, **Clear loaded**, or **Scroll + select** to operate on the items currently exposed by ChatGPT's page.
-4. Review your selection, then use ChatGPT's own Delete control if desired. **This userscript never initiates deletion.**
+4. Click the **×** button in the upper-right of the floating panel to dismiss it. The panel stays hidden on the current view until you reload ChatGPT or navigate away and return. Dismissing an active selection stops further selection clicks.
+5. Review your selection, then use ChatGPT's own Delete control if desired. **This userscript never initiates deletion.**
 
 The All view can include both files and folders, and scrolling may load additional rows. The script does not claim to select items that ChatGPT has not loaded.
 
