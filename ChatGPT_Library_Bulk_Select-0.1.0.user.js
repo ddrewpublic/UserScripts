@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Library Bulk Select (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.0
+// @version      0.1.1
 // @description  Quickly select or clear Library items, with optional scroll-and-select. Never deletes anything.
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
