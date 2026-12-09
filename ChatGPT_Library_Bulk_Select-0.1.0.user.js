@@ -9,6 +9,8 @@
 // @license      MIT
 // @match        https://chatgpt.com/library*
 // @match        https://chatgpt.com/*/library*
+// @match        https://chatgpt.com/space*
+// @match        https://chatgpt.com/*/space*
 // @run-at       document-idle
 // @grant        none
 // @noframes
