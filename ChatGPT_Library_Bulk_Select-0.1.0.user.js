@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Library Bulk Select (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.5
+// @version      0.1.6
 // @description  Quickly select or clear Library items, with optional scroll-and-select. Never deletes anything.
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
@@ -35,19 +35,22 @@
 
     const TOOLBAR_ID = 'cgpt-library-bulk-select-safe';
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-    // ChatGPT's Files/Library view is available at either /library or
-    // /space?artifact=all. The Tampermonkey @match already covers both paths,
-    // but the runtime route guard must agree or it removes the toolbar.
-    // Only show the toolbar on the all-artifacts view of /space; other
-    // Space tabs and Recently Deleted must remain untouched.
+    // ChatGPT exposes Library content through three route shapes:
+    // /library (legacy), /space?artifact=all (all artifacts), and
+    // /space/d/<folder-id> (an individual folder).
+    // Keep the guard narrower than @match to exclude unrelated Space tabs.
     function isLibraryRoute(pathname, search) {
-        const match = /\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(library|space)\/?$/i.exec(pathname);
-        if (!match) return false;
-
         const query = new URLSearchParams(search);
         if (query.get('deleted') === 'true') return false;
 
-        return match[1].toLowerCase() === 'library' || query.get('artifact') === 'all';
+        // Match optional locale prefixes, e.g. /en-US/space/d/<folder-id>.
+        if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?library\/?$/i.test(pathname)) {
+            return true;
+        }
+        if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?space\/?$/i.test(pathname)) {
+            return query.get('artifact') === 'all';
+        }
+        return /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?space\/d\/[^/]+\/?$/i.test(pathname);
     }
 
     const isLibrary = () => isLibraryRoute(location.pathname, location.search);
@@ -57,6 +60,9 @@
     // Persist dismissal across periodic remount checks, but not a reload
     // or leaving the Library view and returning.
     let dismissed = false;
+    // Track SPA navigation so dismissing one folder does not hide the panel
+    // in a different folder or in the All artifacts list.
+    let previousRoute = null;
     let host = null;
     let shadow = null;
     let status = null;
@@ -298,6 +304,16 @@
     }
 
     function mount() {
+        const route = location.pathname + location.search;
+
+        // A new client-side route is a new view. Restore the panel there and
+        // stop any still-running selection operation from the prior view.
+        if (route !== previousRoute) {
+            if (previousRoute !== null && busy) stopped = true;
+            dismissed = false;
+            previousRoute = route;
+        }
+
         if (!isLibrary()) {
             if (busy) stopped = true;
             dismissed = false;
