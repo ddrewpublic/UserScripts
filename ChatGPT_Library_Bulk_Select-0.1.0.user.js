@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Library Bulk Select (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.0
+// @version      0.1.1
 // @description  Quickly select or clear Library items, with optional scroll-and-select. Never deletes anything.
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
@@ -34,8 +34,22 @@
 
     const TOOLBAR_ID = 'cgpt-library-bulk-select-safe';
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-    const isLibrary = () => /\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?library\/?$/i.test(location.pathname) &&
-        new URLSearchParams(location.search).get('deleted') !== 'true';
+    // ChatGPT's Files/Library view is available at either /library or
+    // /space?artifact=all. The Tampermonkey @match already covers both paths,
+    // but the runtime route guard must agree or it removes the toolbar.
+    // Only show the toolbar on the all-artifacts view of /space; other
+    // Space tabs and Recently Deleted must remain untouched.
+    function isLibraryRoute(pathname, search) {
+        const match = /\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(library|space)\/?$/i.exec(pathname);
+        if (!match) return false;
+
+        const query = new URLSearchParams(search);
+        if (query.get('deleted') === 'true') return false;
+
+        return match[1].toLowerCase() === 'library' || query.get('artifact') === 'all';
+    }
+
+    const isLibrary = () => isLibraryRoute(location.pathname, location.search);
 
     let busy = false;
     let stopped = false;
