@@ -6,6 +6,7 @@ Small browser enhancements and quality-of-life improvements. Install [Tampermonk
 | --- | --- | --- |
 | [ChatGPT Beacon Banner Auto-Dismiss](ChatGPT_Beacon_Banner_Auto-Dismiss-0.2.0.user.js) | Dismisses ChatGPT beacon banners. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Beacon_Banner_Auto-Dismiss-0.2.0.user.js) |
 | [ChatGPT Bottom Area Resizer](ChatGPT_Bottom_Area_Resizer_v0.06.js) | Adds a draggable handle to resize the ChatGPT input area. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Bottom_Area_Resizer_v0.06.js) |
+| [ChatGPT Library Bulk Select](ChatGPT_Library_Bulk_Select-0.1.0.user.js) | Select or clear items in ChatGPT's Library/Space All view, including loaded and scrolled items; never deletes anything. | [Install / update](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js) |
 | [ChatGPT Conversation Compact Export](ChatGPT_conversation_compact_export-0.0.1.user.js) | Export complete saved conversations as HTML, JSON, readable JSON/TXT, or deduplicated work archives. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_conversation_compact_export-0.0.1.user.js) |
 | [ChatGPT Stream Capture](ChatGPT_Stream_Capture-1.1.user.js) | Captures visible ChatGPT text snapshots and exports JSON. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Stream_Capture-1.1.user.js) |
 | [Hide LinkedIn Suggested Posts](Hide_LinkedIn_Suggested_Posts-1.0.user.js) | Hides LinkedIn posts labelled Suggested. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/Hide_LinkedIn_Suggested_Posts-1.0.user.js) |
@@ -14,6 +15,31 @@ Small browser enhancements and quality-of-life improvements. Install [Tampermonk
 | [Redlib Ad Post Filter](Redlib_Ad_Post_Filter_v0.01.user.js) | Filters suspected advertising posts on Redlib. | [Install](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/Redlib_Ad_Post_Filter_v0.01.user.js) |
 
 Install links use the public distribution repository, `ddrewpublic/UserScripts`.
+
+
+## ChatGPT Library Bulk Select
+
+[Source](ChatGPT_Library_Bulk_Select-0.1.0.user.js) · [Install or update from public distribution](https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js)
+
+**Current published userscript version: `0.1.3`**. The filename remains `ChatGPT_Library_Bulk_Select-0.1.0.user.js` for link compatibility; compare the `@version` metadata when checking installed and remote releases.
+
+### Use
+
+1. Install Tampermonkey and use the **Install / update** link above in Firefox.
+2. Open [ChatGPT's All artifacts view](https://chatgpt.com/space?artifact=all) and switch to List view. Legacy `/library` pages are also matched.
+3. Use **Select loaded**, **Clear loaded**, or **Scroll + select** to operate on the items currently exposed by ChatGPT's page.
+4. Review your selection, then use ChatGPT's own Delete control if desired. **This userscript never initiates deletion.**
+
+The All view can include both files and folders, and scrolling may load additional rows. The script does not claim to select items that ChatGPT has not loaded.
+
+### Updates and troubleshooting
+
+- Tampermonkey compares the published `@version` against the installed version; pushing a commit without incrementing `@version` is not enough.
+- The userscript's `@updateURL` and `@downloadURL` point to the public `ddrewpublic/UserScripts` copy. Private-repository changes do not reach existing installations until published to the public repo.
+- If Tampermonkey says **"No update found"** despite a higher published `@version`, use **Install / update** above to reinstall the published file. Check the installed script's update URL, update settings and identity (`@name` and `@namespace`) if Tampermonkey offers a duplicate instead.
+- Updates can change the script while ChatGPT changes can alter its page selectors. If the toolbar reports `0/0` despite visible items, the selection controls may have changed and need inspection; do not assume files were selected.
+
+**Release checklist:** Update the script's `@version`, test the supported Library/Space page, update this README for behavioural changes, and publish both the script and README to the public distribution repository.
 
 ## ChatGPT Conversation Compact Export
 
