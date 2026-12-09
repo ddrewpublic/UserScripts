@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Library Bulk Select (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.3
+// @version      0.1.4
 // @description  Quickly select or clear Library items, with optional scroll-and-select. Never deletes anything.
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Library_Bulk_Select-0.1.0.user.js
@@ -54,6 +54,9 @@
 
     let busy = false;
     let stopped = false;
+    // Persist dismissal across periodic remount checks, but not a reload
+    // or leaving the Library view and returning.
+    let dismissed = false;
     let host = null;
     let shadow = null;
     let status = null;
@@ -143,7 +146,8 @@
     function refreshButtons() {
         if (!shadow) return;
         shadow.querySelectorAll('button').forEach(button => {
-            button.disabled = busy && button.dataset.command !== 'stop';
+            // Keep the dismiss action available during an active selection.
+            button.disabled = busy && !['stop', 'dismiss'].includes(button.dataset.command);
         });
         shadow.querySelector('[data-command="stop"]').disabled = !busy;
     }
@@ -204,6 +208,8 @@
         // faster than hundreds of simulated per-file clicks.
         showHeaderCheckbox();
         await sleep(130);
+        // Dismiss may occur during the header hover delay.
+        if (stopped) return 0;
         const checkbox = headerCheckbox();
         if (checkbox && checkState(checkbox) !== true) {
             checkbox.click();
@@ -222,6 +228,7 @@
         if (loaded.every(rowIsSelected)) {
             showHeaderCheckbox();
             await sleep(130);
+            if (stopped) return 0;
             const checkbox = headerCheckbox();
             if (checkbox && checkState(checkbox) !== false) {
                 checkbox.click();
@@ -293,9 +300,12 @@
     function mount() {
         if (!isLibrary()) {
             if (busy) stopped = true;
+            dismissed = false;
             host?.remove();
             return;
         }
+        // The timer must not revive a dismissed panel.
+        if (dismissed) return;
         if (!document.body) return;
         if (host?.isConnected) return;
         if (!host) {
@@ -308,19 +318,28 @@
                     .panel { width:310px; padding:13px; border:1px solid #777; border-radius:12px;
                         background:#242424; color:#f1f1f1; box-shadow:0 6px 24px #0007;
                         font:13px/1.45 system-ui,sans-serif; }
-                    .title { font-size:14px; font-weight:700; margin-bottom:9px; }
+                    .header { display:flex; align-items:center; justify-content:space-between;
+                        gap:8px; margin-bottom:9px; }
+                    .title { font-size:14px; font-weight:700; }
                     .buttons { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
                     button { padding:9px 7px; border:1px solid #777; border-radius:7px;
                         background:#373737; color:#fff; cursor:pointer; font:inherit; }
                     button:hover:not(:disabled) { background:#4c4c4c; }
                     button:disabled { opacity:.45; cursor:default; }
+                    .dismiss { width:28px; height:28px; flex-shrink:0; padding:0;
+                        border:0; background:transparent; font-size:21px; line-height:1; }
                     button:focus-visible { outline:2px solid #9cf; outline-offset:2px; }
                     .status { margin-top:9px; color:#ddd; overflow-wrap:anywhere; white-space:pre-wrap; }
                     .status[data-error="true"] { color:#ffb7b7; }
                     .hint { color:#bbb; font-size:11px; margin-top:7px; }
                 </style>
                 <section class="panel" aria-label="Library bulk selection helper">
-                    <div class="title">Library bulk selection</div>
+                    <div class="header">
+                        <div class="title">Library bulk selection</div>
+                        <button class="dismiss" type="button" data-command="dismiss"
+                            aria-label="Dismiss Library bulk selection panel"
+                            title="Hide panel until reload">×</button>
+                    </div>
                     <div class="buttons">
                         <button data-command="select">Select loaded</button>
                         <button data-command="clear">Clear loaded</button>
@@ -337,6 +356,12 @@
             shadow.querySelector('[data-command="stop"]').addEventListener('click', () => {
                 stopped = true;
                 setStatus('Stopping after the current selection…');
+            });
+            shadow.querySelector('[data-command="dismiss"]').addEventListener('click', () => {
+                // Cancel ongoing selection and hide until reload/navigation.
+                stopped = true;
+                dismissed = true;
+                host?.remove();
             });
         }
         document.body.append(host);
