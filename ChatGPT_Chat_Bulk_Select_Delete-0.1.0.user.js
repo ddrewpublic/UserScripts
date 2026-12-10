@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.4
+// @version      0.1.5
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @description  Select sidebar or Project chats and delete them only after explicit confirmation.
@@ -20,6 +20,7 @@
     // accidental large deletions and rapid-fire requests to ChatGPT.
     const CONFIG = Object.freeze({
         panelId: 'cgpt-chat-bulk-delete-panel',
+        panelPositionKey: 'cgpt-chat-bulk-delete-position-v1',
         checkboxClass: 'cgpt-chat-bulk-checkbox',
         maxBatchSize: 100,
         deleteDelayMs: 900,
@@ -43,6 +44,7 @@
     let lastStatus = 'Select chats from the sidebar or Project list. Nothing is deleted automatically.';
     let visibleCount = 0;
     let selectionListSignature = null; // Avoid rebuilding the preview on scans.
+    let dragState = null; // Current header pointer drag, when active.
 
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -202,6 +204,9 @@
         if (summary) summary.textContent = `${count} selected · ${visibleCount} loaded`;
         if (status) status.textContent = lastStatus;
         refreshSelectionReview();
+        // Selection cannot change in the middle of a deletion batch.
+        shadow.querySelectorAll('[data-action="unselect-one"]')
+            .forEach(button => { button.disabled = running; });
         if (deleteButton) {
             deleteButton.textContent = `Delete (${count})`;
             deleteButton.disabled = running || count === 0;
@@ -209,6 +214,9 @@
         if (stopButton) stopButton.disabled = !running;
         shadow.querySelectorAll('[data-action="select"], [data-action="clear"]')
             .forEach(button => { button.disabled = running; });
+        // If the review list grows while floating near the bottom, keep the
+        // dragged panel accessible instead of letting it leave the viewport.
+        clampPanelPosition();
     }
 
     /**
@@ -229,15 +237,36 @@
         if (signature === selectionListSignature) return;
         selectionListSignature = signature;
 
-        // Replace children only when the actual selection changes. No titles
-        // or chat IDs are sent to the diagnostic clipboard or external code.
+        // Preserve the user's scroll position while updating the list.
+        // Chat titles are always treated as text, never interpreted as HTML.
+        const previousScroll = items.scrollTop;
         items.replaceChildren();
-        for (const [, title] of selected) {
+        for (const [id, title] of selected) {
             const item = document.createElement('li');
-            item.textContent = title;
-            item.title = title;
+            const name = document.createElement('span');
+            name.className = 'selected-chat-title';
+            name.textContent = title;
+            name.title = title;
+
+            // Users can remove one selection here without scrolling back to
+            // its checkbox. This changes selection only; it never deletes.
+            const unselect = document.createElement('button');
+            unselect.type = 'button';
+            unselect.className = 'unselect-one';
+            unselect.dataset.action = 'unselect-one';
+            unselect.textContent = 'Unselect';
+            unselect.setAttribute('aria-label', `Unselect chat: ${title}`);
+            unselect.disabled = running;
+            unselect.addEventListener('click', () => {
+                if (running || !selected.delete(id)) return;
+                refreshCheckboxes();
+                setStatus('One chat unselected.');
+            });
+
+            item.append(name, unselect);
             items.append(item);
         }
+        items.scrollTop = previousScroll;
     }
 
     /** Report progress and errors both visibly and in the browser console. */
