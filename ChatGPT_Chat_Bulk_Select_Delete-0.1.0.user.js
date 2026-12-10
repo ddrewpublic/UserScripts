@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.6
+// @version      0.1.7
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @description  On-demand bulk chat selection on Project overview pages, with a draggable and resizable panel.
@@ -216,6 +216,8 @@
         if (summary) summary.textContent = `${count} selected · ${visibleCount} loaded`;
         if (status) status.textContent = lastStatus;
         refreshSelectionReview();
+        // The selected-title viewport follows any resized popup height.
+        syncSelectionListHeight();
         // Selection cannot change in the middle of a deletion batch.
         shadow.querySelectorAll('[data-action="unselect-one"]')
             .forEach(button => { button.disabled = running; });
@@ -229,6 +231,44 @@
         // If the review list grows while floating near the bottom, keep the
         // dragged panel accessible instead of letting it leave the viewport.
         clampPanelPosition();
+    }
+
+    /**
+     * Use the resized popup's spare height for its selected-chat list.
+     *
+     * Native <details> does not reliably size a scrollable child via flex
+     * alone (including in Firefox), so compute the available height from
+     * the actual details box. Keep the old 190px cap before first resize.
+     * The list's own scrollbar remains independent of the popup.
+     */
+    function syncSelectionListHeight() {
+        const body = panelBody();
+        const details = shadow?.querySelector('[data-part="selection-details"]');
+        const heading = shadow?.querySelector('[data-part="selection-heading"]');
+        const items = shadow?.querySelector('[data-part="selection-list"]');
+        if (!body || !details || !heading || !items) return;
+
+        // Default sizing remains compact; closing or clearing the list must
+        // not leave any stale explicit height behind.
+        if (!body.style.height || !details.open || details.hidden) {
+            items.style.removeProperty('height');
+            items.style.removeProperty('max-height');
+            return;
+        }
+
+        const detailStyle = getComputedStyle(details);
+        const listStyle = getComputedStyle(items);
+        const px = value => Number.parseFloat(value) || 0;
+        const available = Math.max(0, Math.floor(
+            details.clientHeight - heading.getBoundingClientRect().height
+            - px(detailStyle.paddingTop) - px(detailStyle.paddingBottom)
+            - px(listStyle.marginTop) - px(listStyle.marginBottom)
+        ));
+
+        // Only this inner list scrolls as the panel grows; buttons, status,
+        // and the header retain their positions at the outer edges.
+        items.style.maxHeight = 'none';
+        items.style.height = String(available) + 'px';
     }
 
     /**
@@ -670,7 +710,7 @@
     function diagnosticReport() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')];
         return {
-            scriptVersion: '0.1.6',
+            scriptVersion: '0.1.7',
             panelOpen: Boolean(panel?.isConnected),
             launcherVisible: Boolean(launcher?.isConnected),
             pageType: isProjectOverview()
@@ -833,6 +873,8 @@
         const minHeight = Math.min(190, maxHeight);
         body.style.width = `${Math.max(minWidth, Math.min(width, maxWidth))}px`;
         body.style.height = `${Math.max(minHeight, Math.min(height, maxHeight))}px`;
+        // Apply height to the review list as well as the outer panel.
+        syncSelectionListHeight();
         clampPanelPosition();
     }
 
@@ -907,7 +949,8 @@
                     max-width:calc(100vw - 16px); max-height:calc(100vh - 16px);
                     min-width:min(260px, calc(100vw - 16px));
                     min-height:min(190px, calc(100vh - 16px));
-                    position:relative; overflow:auto; box-sizing:border-box;
+                    position:relative; display:flex; flex-direction:column;
+                    overflow:auto; box-sizing:border-box;
                     padding:12px 16px 20px 12px; border:1px solid #777;
                     border-radius:12px; background:#252525; color:#f2f2f2;
                     box-shadow:0 6px 24px #0008; font:13px/1.45 system-ui,sans-serif; }
@@ -917,7 +960,10 @@
                 .title { font-weight:700; font-size:14px; }
                 .count { margin:7px 0; color:#dedede; }
                 .selection-review { margin:8px 0; border:1px solid #656565;
-                    border-radius:7px; padding:5px 8px; }
+                    border-radius:7px; padding:5px 8px;
+                    flex:1 1 auto; min-height:0; overflow:hidden; }
+                .selection-review:not([open]) { flex:0 0 auto; }
+                .selection-review[hidden] { display:none; }
                 .selection-review summary { cursor:pointer; font-weight:600;
                     padding:3px 0; }
                 .selection-review summary:focus-visible { outline:2px solid #9cf; }
@@ -979,6 +1025,11 @@
                 <button type="button" class="resize-handle" data-part="resize-handle"
                     aria-label="Resize chat selection panel" title="Drag to resize"></button>
             </section>`;
+        // Native details has an internal content box, so remeasure after
+        // the browser applies a collapsed/expanded state change.
+        shadow.querySelector('[data-part="selection-details"]').addEventListener(
+            'toggle', () => requestAnimationFrame(syncSelectionListHeight)
+        );
         shadow.querySelector('[data-action="select"]').addEventListener('click', selectLoaded);
         shadow.querySelector('[data-action="clear"]').addEventListener('click', clearSelected);
         shadow.querySelector('[data-action="delete"]').addEventListener('click', () => {
