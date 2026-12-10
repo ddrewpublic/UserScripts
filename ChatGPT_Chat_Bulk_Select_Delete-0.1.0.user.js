@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.5
+// @version      0.1.6
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
-// @description  Select sidebar or Project chats and delete them only after explicit confirmation.
+// @description  On-demand bulk chat selection on Project overview pages, with a draggable and resizable panel.
 // @author       ddrewprivate
 // @license      MIT
 // @match        https://chatgpt.com/*
@@ -20,6 +20,9 @@
     // accidental large deletions and rapid-fire requests to ChatGPT.
     const CONFIG = Object.freeze({
         panelId: 'cgpt-chat-bulk-delete-panel',
+        launcherId: 'cgpt-chat-bulk-open-button',
+        panelSizeKey: 'cgpt-chat-bulk-delete-size-v1',
+        projectRoutePattern: /^\/g\/[^/]+\/project\/?$/i,
         panelPositionKey: 'cgpt-chat-bulk-delete-position-v1',
         checkboxClass: 'cgpt-chat-bulk-checkbox',
         maxBatchSize: 100,
@@ -40,13 +43,25 @@
     let scanTimer = null;
     let running = false;
     let stopRequested = false;
-    let dismissed = false;
+    let launcher = null; // Small on-demand opener, shown on Project overviews only.
+    let activeProjectPath = null; // Change of Project clears selection safely.
+    let resizeState = null; // Pointer state for the lower-right resize handle.
     let lastStatus = 'Select chats from the sidebar or Project list. Nothing is deleted automatically.';
     let visibleCount = 0;
     let selectionListSignature = null; // Avoid rebuilding the preview on scans.
     let dragState = null; // Current header pointer drag, when active.
 
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    /**
+     * Identify a Project overview, excluding individual chat conversations.
+     * Matching the full path avoids any controls on /g/<project>/c/<chat>.
+     *
+     * @returns {boolean} Whether the current route is a Project overview.
+     */
+    function isProjectOverview() {
+        return CONFIG.projectRoutePattern.test(location.pathname);
+    }
 
     /**
      * Parse an ordinary ChatGPT conversation link without trusting arbitrary
@@ -107,7 +122,7 @@
      */
     function isProjectChat(link) {
         // Do not confuse arbitrary /c/ hyperlinks with Project chat rows.
-        if (!/^\/g\/[^/]+\/project\/?$/i.test(location.pathname)) return false;
+        if (!isProjectOverview()) return false;
         if (link.closest(
             '[data-message-author-role], [data-testid^="conversation-turn"], ' +
             '[role="dialog"], [role="menu"], [contenteditable="true"]'
@@ -132,12 +147,9 @@
         const links = [...document.querySelectorAll('a[href*="/c/"]')]
             .filter(link => Boolean(chatIdFromHref(link.getAttribute('href'))));
 
-        if (/^\/g\/[^/]+\/project\/?$/i.test(location.pathname)) {
-            return links.filter(isProjectChat);
-        }
-        // Existing validated sidebar selectors are retained for other pages.
-        // Unknown DOM structures fail closed rather than offering deletion.
-        return links.filter(isSidebarChat);
+        // Scope selection strictly to the currently opened Project list.
+        // On chat conversations or any other page, return no candidates.
+        return isProjectOverview() ? links.filter(isProjectChat) : [];
     }
 
     /**
@@ -389,7 +401,8 @@
 
     /** Scan for newly loaded history rows without selecting them by default. */
     function scan() {
-        if (dismissed || !document.body) return;
+        // Never inject checkboxes while the panel is closed or off-project.
+        if (!isProjectOverview() || !panel?.isConnected || !document.body) return;
         try {
             const chats = loadedChats();
             visibleCount = chats.size;
@@ -403,16 +416,19 @@
 
     /** Debounce mutation observer callbacks caused by React and this script. */
     function scheduleScan() {
-        if (dismissed || scanTimer !== null) return;
+        if (scanTimer !== null) return;
         scanTimer = setTimeout(() => {
             scanTimer = null;
+            // ChatGPT changes routes without full reloads. Observe navigation
+            // even when the panel is closed, but only scan once explicitly open.
+            syncRoute();
             scan();
         }, CONFIG.scanDelayMs);
     }
 
     /** Select only loaded rows, never undisplayed or archived conversations. */
     function selectLoaded() {
-        if (running) return;
+        if (running || !isProjectOverview() || !panel?.isConnected) return;
         const chats = loadedChats();
         for (const [id, chat] of chats) selected.set(id, chat.title);
         refreshCheckboxes();
@@ -493,7 +509,9 @@
      * and leave remaining conversations selected for manual review/retry.
      */
     async function deleteSelected() {
-        if (running || selected.size === 0) return;
+        if (running || selected.size === 0 || !isProjectOverview() ||
+            !panel?.isConnected || activeProjectPath !== location.pathname) return;
+        const startingProject = activeProjectPath;
         const batch = [...selected.entries()];
         if (batch.length > CONFIG.maxBatchSize) {
             setStatus(`Select at most ${CONFIG.maxBatchSize} chats per batch.`, true);
@@ -511,6 +529,11 @@
             setStatus('Deletion cancelled; selections retained.');
             return;
         }
+        // The user might have navigated while the native prompt was open.
+        if (!isProjectOverview() || location.pathname !== startingProject) {
+            setStatus('Deletion cancelled because the Project page changed.', true);
+            return;
+        }
 
         running = true;
         stopRequested = false;
@@ -521,7 +544,10 @@
             // Fetch the token only after deliberate confirmation.
             const token = await accessToken();
             for (const [id] of batch) {
-                if (stopRequested) break;
+                // Never start a new delete after navigating away or changing
+                // Projects. An already-started request cannot be undone.
+                if (stopRequested || !isProjectOverview() ||
+                    location.pathname !== startingProject) break;
                 try {
                     await deleteChat(id, token);
                     succeeded++;
@@ -553,17 +579,88 @@
         }
     }
 
-    /** Dismiss the toolbar and its checkboxes until the next page reload. */
+    /**
+     * Hide the panel and clear its injected controls without deleting chats.
+     * Existing selections remain available if reopened on the same Project.
+     */
     function dismiss() {
         stopRequested = true;
-        dismissed = true;
-        if (scanTimer !== null) clearTimeout(scanTimer);
+        dragState = null;
+        resizeState = null;
+        if (scanTimer !== null) {
+            clearTimeout(scanTimer);
+            scanTimer = null;
+        }
         for (const checkbox of document.querySelectorAll(`.${CONFIG.checkboxClass}`)) {
             const row = checkbox.parentElement;
             checkbox.remove();
             restoreRow(row);
         }
         panel?.remove();
+        panel = null;
+        shadow = null;
+        selectionListSignature = null;
+        // A compact opener remains available on the Project overview.
+        mountLauncher();
+    }
+
+    /** Create a minimal on-demand launcher; never create the full panel here. */
+    function mountLauncher() {
+        if (!isProjectOverview() || !document.body || panel?.isConnected ||
+            launcher?.isConnected) return;
+        launcher = document.createElement('button');
+        launcher.id = CONFIG.launcherId;
+        launcher.type = 'button';
+        launcher.textContent = selected.size
+            ? `Bulk select chats (${selected.size})` : 'Bulk select chats';
+        launcher.setAttribute('aria-label', 'Open Project chat bulk selection');
+        launcher.title = 'Open Project chat bulk selection';
+        launcher.style.cssText = [
+            'position:fixed', 'bottom:16px', 'left:16px',
+            'z-index:2147483647', 'padding:7px 11px', 'border-radius:9px',
+            'border:1px solid #777', 'background:#252525', 'color:#fff',
+            'font:12px system-ui,sans-serif', 'cursor:pointer',
+            'box-shadow:0 2px 8px #0006',
+        ].join(';');
+        launcher.addEventListener('click', showPanel);
+        document.body.append(launcher);
+    }
+
+    /** Open the full selection panel only after the launcher is clicked. */
+    function showPanel() {
+        if (!isProjectOverview() || !document.body || panel?.isConnected) return;
+        launcher?.remove();
+        launcher = null;
+        mountPanel();
+        scan();
+    }
+
+    /**
+     * Reconcile SPA navigation with our project-only UI. Selections are
+     * project-specific and must not leak into a different Project's list.
+     */
+    function syncRoute() {
+        const projectPath = isProjectOverview() ? location.pathname : null;
+        if (projectPath !== activeProjectPath) {
+            // An in-flight request may complete, but no further deletes begin.
+            stopRequested = true;
+            if (panel?.isConnected) dismiss();
+            launcher?.remove();
+            launcher = null;
+            selected.clear();
+            deleted.clear();
+            visibleCount = 0;
+            activeProjectPath = projectPath;
+        }
+        if (projectPath && !panel?.isConnected) mountLauncher();
+        if (!projectPath) {
+            // Remove stale controls if React reuses previously rendered rows.
+            for (const checkbox of document.querySelectorAll(`.${CONFIG.checkboxClass}`)) {
+                const row = checkbox.parentElement;
+                checkbox.remove();
+                restoreRow(row);
+            }
+        }
     }
 
     /**
@@ -573,8 +670,10 @@
     function diagnosticReport() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')];
         return {
-            scriptVersion: '0.1.5',
-            pageType: /^\/g\/[^/]+\/project\/?$/i.test(location.pathname)
+            scriptVersion: '0.1.6',
+            panelOpen: Boolean(panel?.isConnected),
+            launcherVisible: Boolean(launcher?.isConnected),
+            pageType: isProjectOverview()
                 ? 'project' : (location.pathname.includes('/c/') ? 'conversation' : 'other'),
             conversationLinks: links.length,
             validConversationLinks: links.filter(link =>
@@ -704,9 +803,99 @@
         rememberPanelPosition();
     }
 
+    /** Return the popup's resizable section inside its shadow root. */
+    function panelBody() {
+        return shadow?.querySelector('[data-part="panel-body"]') || null;
+    }
+
+    /** Save only numeric popup dimensions, never chat metadata or selection. */
+    function rememberPanelSize() {
+        const body = panelBody();
+        if (!body?.style.width || !body.style.height) return;
+        try {
+            window.localStorage.setItem(CONFIG.panelSizeKey, JSON.stringify({
+                width: Number.parseFloat(body.style.width),
+                height: Number.parseFloat(body.style.height),
+            }));
+        } catch (error) {
+            console.debug(logPrefix, 'Could not save panel size:', error);
+        }
+    }
+
+    /** Apply a saved size, constrained to the available viewport. */
+    function applyPanelSize(width, height) {
+        const body = panelBody();
+        if (!body || !Number.isFinite(width) || !Number.isFinite(height)) return;
+        const margin = 8;
+        const maxWidth = Math.max(1, window.innerWidth - margin * 2);
+        const maxHeight = Math.max(1, window.innerHeight - margin * 2);
+        const minWidth = Math.min(260, maxWidth);
+        const minHeight = Math.min(190, maxHeight);
+        body.style.width = `${Math.max(minWidth, Math.min(width, maxWidth))}px`;
+        body.style.height = `${Math.max(minHeight, Math.min(height, maxHeight))}px`;
+        clampPanelPosition();
+    }
+
+    /** Restore dimensions after mounting, before restoring panel coordinates. */
+    function restorePanelSize() {
+        try {
+            const saved = JSON.parse(window.localStorage.getItem(CONFIG.panelSizeKey) || 'null');
+            if (saved) applyPanelSize(saved.width, saved.height);
+        } catch (error) {
+            console.debug(logPrefix, 'Could not restore panel size:', error);
+        }
+    }
+
+    /** Begin resizing from the lower-right handle, not from the chat list. */
+    function startPanelResize(event) {
+        if (!panel?.isConnected || event.button !== 0 || event.isPrimary === false) return;
+        const rect = panel.getBoundingClientRect();
+        // Freeze the top-left corner before changing dimensions, so a panel
+        // anchored to the bottom doesn't jump upward during resizing.
+        positionPanel(rect.left, rect.top);
+        resizeState = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            width: rect.width,
+            height: rect.height,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.stopPropagation();
+        event.preventDefault();
+    }
+
+    /** Resize in both axes while keeping the handle inside the viewport. */
+    function movePanelResize(event) {
+        if (!resizeState || resizeState.pointerId !== event.pointerId) return;
+        // The panel initially sits near the bottom-left. If we limited size
+        // by its current top edge, the user could never make it taller. Let
+        // applyPanelSize move the panel up/left as needed to keep it in view.
+        const maxWidth = Math.max(1, window.innerWidth - 16);
+        const maxHeight = Math.max(1, window.innerHeight - 16);
+        const width = Math.max(Math.min(260, maxWidth),
+            Math.min(resizeState.width + event.clientX - resizeState.startX, maxWidth));
+        const height = Math.max(Math.min(190, maxHeight),
+            Math.min(resizeState.height + event.clientY - resizeState.startY, maxHeight));
+        applyPanelSize(width, height);
+    }
+
+    /** Release pointer capture and persist the final size. */
+    function finishPanelResize(event) {
+        if (!resizeState || resizeState.pointerId !== event.pointerId) return;
+        resizeState = null;
+        const handle = event.currentTarget;
+        if (handle.hasPointerCapture(event.pointerId)) {
+            handle.releasePointerCapture(event.pointerId);
+        }
+        rememberPanelSize();
+        rememberPanelPosition();
+    }
+
     /** Create a dismissible UI distinct from the Library userscript. */
     function mountPanel() {
-        if (dismissed || !document.body || panel?.isConnected) return;
+        // The only caller is showPanel, after a user click.
+        if (!isProjectOverview() || !document.body || panel?.isConnected) return;
         panel = document.createElement('div');
         panel.id = CONFIG.panelId;
         panel.style.cssText = 'position:fixed;bottom:18px;left:18px;z-index:2147483647';
@@ -714,8 +903,12 @@
         selectionListSignature = null; // A new panel needs its own title list.
         shadow.innerHTML = `
             <style>
-                .panel { width:min(340px, calc(100vw - 16px)); max-height:calc(100vh - 16px);
-                    overflow:auto; box-sizing:border-box; padding:12px; border:1px solid #777;
+                .panel { width:min(340px, calc(100vw - 16px));
+                    max-width:calc(100vw - 16px); max-height:calc(100vh - 16px);
+                    min-width:min(260px, calc(100vw - 16px));
+                    min-height:min(190px, calc(100vh - 16px));
+                    position:relative; overflow:auto; box-sizing:border-box;
+                    padding:12px 16px 20px 12px; border:1px solid #777;
                     border-radius:12px; background:#252525; color:#f2f2f2;
                     box-shadow:0 6px 24px #0008; font:13px/1.45 system-ui,sans-serif; }
                 .header { display:flex; justify-content:space-between; align-items:center;
@@ -750,13 +943,22 @@
                     max-height:100px; overflow-y:auto; font-size:12px; color:#ccc; }
                 .diagnostic { margin-top:7px; padding:4px 7px; font-size:11px;
                     border-color:#555; background:transparent; }
+                .resize-handle { position:absolute; right:3px; bottom:3px;
+                    width:19px; height:19px; padding:0; border:0;
+                    background:transparent; cursor:nwse-resize;
+                    touch-action:none; z-index:2; }
+                .resize-handle::after { content:''; position:absolute;
+                    right:2px; bottom:2px; width:12px; height:12px;
+                    border-right:2px solid #bcbcbc;
+                    border-bottom:2px solid #bcbcbc; }
             </style>
-            <section class="panel" aria-label="Chat bulk selection and deletion">
+            <section class="panel" data-part="panel-body"
+                aria-label="Chat bulk selection and deletion">
                 <div class="header" data-part="drag-handle"
                     title="Drag to move this panel">
                     <div class="title">Chat bulk selection · drag to move</div>
                     <button type="button" class="dismiss" data-action="dismiss"
-                        aria-label="Hide chat bulk selection panel" title="Hide until reload">×</button>
+                        aria-label="Hide chat bulk selection panel" title="Close panel">×</button>
                 </div>
                 <div class="count" data-part="count">0 selected · 0 loaded</div>
                 <details class="selection-review" data-part="selection-details" open hidden>
@@ -774,6 +976,8 @@
                 <button type="button" class="diagnostic" data-action="diagnostics">
                     Copy diagnostics
                 </button>
+                <button type="button" class="resize-handle" data-part="resize-handle"
+                    aria-label="Resize chat selection panel" title="Drag to resize"></button>
             </section>`;
         shadow.querySelector('[data-action="select"]').addEventListener('click', selectLoaded);
         shadow.querySelector('[data-action="clear"]').addEventListener('click', clearSelected);
@@ -797,26 +1001,41 @@
         handle.addEventListener('pointerup', finishPanelDrag);
         handle.addEventListener('pointercancel', finishPanelDrag);
         handle.addEventListener('lostpointercapture', finishPanelDrag);
+        const resizeHandle = shadow.querySelector('[data-part="resize-handle"]');
+        resizeHandle.addEventListener('pointerdown', startPanelResize);
+        resizeHandle.addEventListener('pointermove', movePanelResize);
+        resizeHandle.addEventListener('pointerup', finishPanelResize);
+        resizeHandle.addEventListener('pointercancel', finishPanelResize);
+        resizeHandle.addEventListener('lostpointercapture', finishPanelResize);
         document.body.append(panel);
+        restorePanelSize();
         restorePanelPosition();
         refreshPanel();
     }
 
-    /** ChatGPT is a SPA; monitor late-rendered sidebar entries. */
+    /** Initialise only the compact launcher on Project overviews. */
     function initialise() {
-        mountPanel();
-        scan();
+        // Do not create the popup or checkboxes until showPanel is clicked.
+        syncRoute();
         const observer = new MutationObserver(scheduleScan);
         observer.observe(document.body, {childList: true, subtree: true});
+        window.addEventListener('popstate', syncRoute);
         window.addEventListener('resize', () => {
+            // Keep saved dimensions and positions usable after resizing Firefox.
+            const body = panelBody();
+            if (body?.style.width && body?.style.height) {
+                applyPanelSize(
+                    Number.parseFloat(body.style.width),
+                    Number.parseFloat(body.style.height)
+                );
+                rememberPanelSize();
+            }
             clampPanelPosition();
             rememberPanelPosition();
         });
         setInterval(() => {
-            if (!dismissed) {
-                mountPanel();
-                scan();
-            }
+            syncRoute();
+            scan();
         }, CONFIG.fallbackScanMs);
     }
 
