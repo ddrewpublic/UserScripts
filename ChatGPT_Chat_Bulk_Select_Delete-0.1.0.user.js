@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.3
+// @version      0.1.4
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @description  Select sidebar or Project chats and delete them only after explicit confirmation.
@@ -42,6 +42,7 @@
     let dismissed = false;
     let lastStatus = 'Select chats from the sidebar or Project list. Nothing is deleted automatically.';
     let visibleCount = 0;
+    let selectionListSignature = null; // Avoid rebuilding the preview on scans.
 
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -200,6 +201,7 @@
 
         if (summary) summary.textContent = `${count} selected · ${visibleCount} loaded`;
         if (status) status.textContent = lastStatus;
+        refreshSelectionReview();
         if (deleteButton) {
             deleteButton.textContent = `Delete (${count})`;
             deleteButton.disabled = running || count === 0;
@@ -207,6 +209,35 @@
         if (stopButton) stopButton.disabled = !running;
         shadow.querySelectorAll('[data-action="select"], [data-action="clear"]')
             .forEach(button => { button.disabled = running; });
+    }
+
+    /**
+     * Show every selected chat title in an expandable, scrollable review list.
+     * Titles are inserted with textContent, not interpreted as HTML. Retain
+     * the list's scroll position and user's expanded/collapsed preference.
+     */
+    function refreshSelectionReview() {
+        if (!shadow) return;
+        const details = shadow.querySelector('[data-part="selection-details"]');
+        const heading = shadow.querySelector('[data-part="selection-heading"]');
+        const items = shadow.querySelector('[data-part="selection-list"]');
+        if (!details || !heading || !items) return;
+
+        details.hidden = selected.size === 0;
+        heading.textContent = `Selected chats (${selected.size})`;
+        const signature = JSON.stringify([...selected.entries()]);
+        if (signature === selectionListSignature) return;
+        selectionListSignature = signature;
+
+        // Replace children only when the actual selection changes. No titles
+        // or chat IDs are sent to the diagnostic clipboard or external code.
+        items.replaceChildren();
+        for (const [, title] of selected) {
+            const item = document.createElement('li');
+            item.textContent = title;
+            item.title = title;
+            items.append(item);
+        }
     }
 
     /** Report progress and errors both visibly and in the browser console. */
@@ -217,15 +248,47 @@
         refreshPanel();
     }
 
-    /** Keep checkboxes synced with the selection map after React rerenders. */
+    /**
+     * Apply a clear visual cue to selected rows without permanently changing
+     * ChatGPT's styling. Inline original colours/shadows are restored when
+     * a chat is deselected, deleted or the panel is dismissed.
+     *
+     * @param {Element} row - The containing chat list item.
+     * @param {boolean} isSelected - Current selection state.
+     */
+    function highlightRow(row, isSelected) {
+        const original = originalStyles.get(row);
+        if (!original) return;
+        row.style.backgroundColor = isSelected
+            ? 'rgba(16, 163, 127, 0.22)' : original.backgroundColor;
+        row.style.boxShadow = isSelected
+            ? 'inset 5px 0 0 #10a37f, inset 0 0 0 1px #10a37f'
+            : original.boxShadow;
+    }
+
+    /** Restore all inline properties touched by the userscript. */
+    function restoreRow(row) {
+        const original = row && originalStyles.get(row);
+        if (!original) return;
+        row.style.position = original.position;
+        row.style.paddingLeft = original.paddingLeft;
+        row.style.backgroundColor = original.backgroundColor;
+        row.style.boxShadow = original.boxShadow;
+        originalStyles.delete(row);
+    }
+
+    /** Keep checkboxes and highlighting synced after React rerenders. */
     function refreshCheckboxes() {
         for (const checkbox of document.querySelectorAll(`.${CONFIG.checkboxClass}`)) {
             const id = checkbox.dataset.chatId;
             if (!id || deleted.has(id)) {
+                const row = checkbox.parentElement;
                 checkbox.remove();
+                restoreRow(row);
                 continue;
             }
             checkbox.checked = selected.has(id);
+            highlightRow(checkbox.parentElement, checkbox.checked);
         }
     }
 
@@ -235,9 +298,15 @@
      */
     function addCheckbox(id, title, row) {
         const existing = row.querySelector(`.${CONFIG.checkboxClass}`);
-        if (existing) {
-            existing.dataset.chatId = id;
+        if (existing && existing.dataset.chatId !== id) {
+            // Virtualised lists can reuse an LI for a different conversation.
+            // Remove its old checkbox/handler rather than relabeling an event
+            // listener that still closes over the previous chat ID.
+            existing.remove();
+            restoreRow(row);
+        } else if (existing) {
             existing.checked = selected.has(id);
+            highlightRow(row, existing.checked);
             return;
         }
 
@@ -247,12 +316,14 @@
             originalStyles.set(row, {
                 position: row.style.position,
                 paddingLeft: row.style.paddingLeft,
+                backgroundColor: row.style.backgroundColor,
+                boxShadow: row.style.boxShadow,
             });
         }
 
         // Relative positioning anchors the checkbox beside the row text.
         if (getComputedStyle(row).position === 'static') row.style.position = 'relative';
-        row.style.paddingLeft = '28px';
+        row.style.paddingLeft = '32px';
 
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
@@ -263,7 +334,7 @@
         checkbox.title = `Select chat: ${title}`;
         checkbox.style.cssText = [
             'position:absolute', 'left:5px', 'top:50%', 'transform:translateY(-50%)',
-            'width:16px', 'height:16px', 'margin:0', 'z-index:5', 'cursor:pointer',
+            'width:19px', 'height:19px', 'margin:0', 'z-index:5', 'cursor:pointer',
             'accent-color:#10a37f',
         ].join(';');
 
@@ -279,10 +350,12 @@
             }
             if (checkbox.checked) selected.set(id, title);
             else selected.delete(id);
+            refreshCheckboxes();
             refreshPanel();
         });
         // A row is only used as a sibling container, not clicked by us.
         row.insertBefore(checkbox, row.firstChild);
+        highlightRow(row, checkbox.checked);
     }
 
     /** Scan for newly loaded history rows without selecting them by default. */
@@ -459,11 +532,7 @@
         for (const checkbox of document.querySelectorAll(`.${CONFIG.checkboxClass}`)) {
             const row = checkbox.parentElement;
             checkbox.remove();
-            const styles = row && originalStyles.get(row);
-            if (styles) {
-                row.style.position = styles.position;
-                row.style.paddingLeft = styles.paddingLeft;
-            }
+            restoreRow(row);
         }
         panel?.remove();
     }
@@ -475,7 +544,7 @@
     function diagnosticReport() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')];
         return {
-            scriptVersion: '0.1.3',
+            scriptVersion: '0.1.4',
             pageType: /^\/g\/[^/]+\/project\/?$/i.test(location.pathname)
                 ? 'project' : (location.pathname.includes('/c/') ? 'conversation' : 'other'),
             conversationLinks: links.length,
@@ -496,6 +565,9 @@
             recognizedLoadedChats: loadedChats().size,
             injectedCheckboxes: document.querySelectorAll(`.${CONFIG.checkboxClass}`).length,
             selectedCount: selected.size,
+            highlightedSelectedRows: [...document.querySelectorAll(`.${CONFIG.checkboxClass}`)]
+                .filter(checkbox => checkbox.checked && checkbox.parentElement &&
+                    originalStyles.has(checkbox.parentElement)).length,
         };
     }
 
@@ -516,14 +588,25 @@
         panel.id = CONFIG.panelId;
         panel.style.cssText = 'position:fixed;bottom:18px;left:18px;z-index:2147483647';
         shadow = panel.attachShadow({mode: 'open'});
+        selectionListSignature = null; // A new panel needs its own title list.
         shadow.innerHTML = `
             <style>
-                .panel { width:310px; box-sizing:border-box; padding:12px; border:1px solid #777;
+                .panel { width:340px; box-sizing:border-box; padding:12px; border:1px solid #777;
                     border-radius:12px; background:#252525; color:#f2f2f2;
                     box-shadow:0 6px 24px #0008; font:13px/1.45 system-ui,sans-serif; }
                 .header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
                 .title { font-weight:700; font-size:14px; }
                 .count { margin:7px 0; color:#dedede; }
+                .selection-review { margin:8px 0; border:1px solid #656565;
+                    border-radius:7px; padding:5px 8px; }
+                .selection-review summary { cursor:pointer; font-weight:600;
+                    padding:3px 0; }
+                .selection-review summary:focus-visible { outline:2px solid #9cf; }
+                .selection-list { margin:6px 0 3px 0; padding:0 0 0 22px;
+                    max-height:190px; overflow-y:auto; overflow-x:hidden; }
+                .selection-list li { padding:3px 4px; overflow-wrap:anywhere;
+                    border-bottom:1px solid #424242; }
+                .selection-list li:last-child { border-bottom:0; }
                 .buttons { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
                 button { cursor:pointer; background:#353535; color:#fff; border:1px solid #777;
                     border-radius:7px; padding:8px; font:inherit; }
@@ -546,6 +629,11 @@
                         aria-label="Hide chat bulk selection panel" title="Hide until reload">×</button>
                 </div>
                 <div class="count" data-part="count">0 selected · 0 loaded</div>
+                <details class="selection-review" data-part="selection-details" open hidden>
+                    <summary data-part="selection-heading">Selected chats (0)</summary>
+                    <ol class="selection-list" data-part="selection-list"
+                        aria-label="Selected chat titles"></ol>
+                </details>
                 <div class="buttons">
                     <button type="button" data-action="select">Select loaded</button>
                     <button type="button" data-action="clear">Clear selection</button>
