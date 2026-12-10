@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.0
+// @version      0.1.1
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @description  Select specific chats from the sidebar and delete them only after explicit confirmation.
@@ -74,13 +74,71 @@
      * @returns {boolean} Whether it belongs to the sidebar history.
      */
     function isSidebarChat(item) {
-        if (item.closest('main, article, [role="dialog"], [role="menu"]')) return false;
+        // Reject links inside message content, menus and editable areas.
+        // An encompassing <main> element is NOT sufficient grounds for
+        // rejection: ChatGPT's sidebar may itself be nested inside <main>.
+        if (item.closest(
+            'article, [data-message-author-role], ' +
+            '[data-testid^="conversation-turn"], [role="dialog"], ' +
+            '[role="menu"], [contenteditable="true"]'
+        )) return false;
+
+        // ChatGPT has used both named sidebar landmarks and generic <nav>
+        // containers. Its current slideover sidebar uses a separate ID.
         return Boolean(item.closest(
-            '#history, nav[aria-label="Chat history"], ' +
+            '#history, #stage-slideover-sidebar, #sidebar, ' +
+            'nav, [role="navigation"], ' +
             '[data-testid="chat-history"], [data-testid="history-list"], ' +
             'li[data-testid^="history-item-"], [data-sidebar-item="true"], ' +
             'aside, [data-testid="sidebar"]'
         ));
+    }
+
+    /**
+     * Discover actual sidebar chat anchors. Prefer semantic landmarks. When
+     * none exist, accept only a visible, left-side cluster of at least three
+     * valid conversation links. This accommodates sidebar wrappers changing
+     * without treating arbitrary links in message content as deletable chats.
+     *
+     * @returns {HTMLAnchorElement[]} Confirmed chat-history links.
+     */
+    function sidebarChatLinks() {
+        const links = [...document.querySelectorAll('a[href*="/c/"]')]
+            .filter(link => Boolean(chatIdFromHref(link.getAttribute('href'))));
+        const marked = links.filter(isSidebarChat);
+        if (marked.length) return marked;
+
+        // Conservative geometry fallback for unlabelled sidebar wrappers.
+        // Do not guess when the window is too narrow or there are too few
+        // entries to distinguish a history list from inline links.
+        if (typeof window.innerWidth !== 'number' || window.innerWidth < 600) {
+            return [];
+        }
+
+        const maxRight = Math.min(520, window.innerWidth * 0.44);
+        const candidates = links.filter(link => {
+            if (link.closest(
+                'article, [data-message-author-role], ' +
+                '[data-testid^="conversation-turn"], [role="dialog"], ' +
+                '[role="menu"], [contenteditable="true"]'
+            )) return false;
+
+            const rect = link.getBoundingClientRect?.();
+            return rect && rect.width >= 40 && rect.height >= 10 &&
+                rect.left >= 0 && rect.left < maxRight &&
+                rect.right <= maxRight;
+        });
+        if (candidates.length < 3) return [];
+
+        // A sidebar list has links aligned along one left margin. Requiring
+        // a cluster avoids selecting unrelated conversation hyperlinks.
+        const clustered = candidates.filter(link => {
+            const left = link.getBoundingClientRect().left;
+            return candidates.filter(other =>
+                Math.abs(other.getBoundingClientRect().left - left) <= 60
+            ).length >= 3;
+        });
+        return clustered.length >= 3 ? clustered : [];
     }
 
     /**
@@ -106,9 +164,8 @@
      */
     function loadedChats() {
         const found = new Map();
-        const links = document.querySelectorAll('a[href*="/c/"]');
+        const links = sidebarChatLinks();
         for (const link of links) {
-            if (!isSidebarChat(link)) continue;
             const id = chatIdFromHref(link.getAttribute('href'));
             if (!id || deleted.has(id)) continue;
             const row = chatRow(link);
@@ -422,10 +479,14 @@
     function diagnosticReport() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')];
         return {
-            scriptVersion: '0.1.0',
+            scriptVersion: '0.1.1',
             pageType: location.pathname.includes('/c/') ? 'conversation' : 'other',
             conversationLinks: links.length,
-            sidebarConversationLinks: links.filter(isSidebarChat).length,
+            validConversationLinks: links.filter(link =>
+                Boolean(chatIdFromHref(link.getAttribute('href')))
+            ).length,
+            landmarkConversationLinks: links.filter(isSidebarChat).length,
+            sidebarConversationLinks: sidebarChatLinks().length,
             historyItems: document.querySelectorAll('li[data-testid^="history-item-"]').length,
             recognizedLoadedChats: loadedChats().size,
             injectedCheckboxes: document.querySelectorAll(`.${CONFIG.checkboxClass}`).length,
