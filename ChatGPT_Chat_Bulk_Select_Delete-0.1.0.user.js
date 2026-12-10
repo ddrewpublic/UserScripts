@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.1
+// @version      0.1.3
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
-// @description  Select specific chats from the sidebar and delete them only after explicit confirmation.
+// @description  Select sidebar or Project chats and delete them only after explicit confirmation.
 // @author       ddrewprivate
 // @license      MIT
 // @match        https://chatgpt.com/*
@@ -40,7 +40,7 @@
     let running = false;
     let stopRequested = false;
     let dismissed = false;
-    let lastStatus = 'Select chats from the sidebar. Nothing is deleted automatically.';
+    let lastStatus = 'Select chats from the sidebar or Project list. Nothing is deleted automatically.';
     let visibleCount = 0;
 
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -78,7 +78,7 @@
         // An encompassing <main> element is NOT sufficient grounds for
         // rejection: ChatGPT's sidebar may itself be nested inside <main>.
         if (item.closest(
-            'article, [data-message-author-role], ' +
+            '[data-message-author-role], ' +
             '[data-testid^="conversation-turn"], [role="dialog"], ' +
             '[role="menu"], [contenteditable="true"]'
         )) return false;
@@ -95,50 +95,46 @@
     }
 
     /**
-     * Discover actual sidebar chat anchors. Prefer semantic landmarks. When
-     * none exist, accept only a visible, left-side cluster of at least three
-     * valid conversation links. This accommodates sidebar wrappers changing
-     * without treating arbitrary links in message content as deletable chats.
+     * Only match Project chat lists on an actual Project overview page.
+     * ChatGPT renders this as an OL of LI.group/project-chat rows within
+     * a role=tabpanel element (confirmed from the supplied Firefox report).
      *
-     * @returns {HTMLAnchorElement[]} Confirmed chat-history links.
+     * @param {Element} link - Candidate conversation anchor.
+     * @returns {boolean} Whether the link represents a Project list item.
      */
-    function sidebarChatLinks() {
+    function isProjectChat(link) {
+        // Do not confuse arbitrary /c/ hyperlinks with Project chat rows.
+        if (!/^\/g\/[^/]+\/project\/?$/i.test(location.pathname)) return false;
+        if (link.closest(
+            '[data-message-author-role], [data-testid^="conversation-turn"], ' +
+            '[role="dialog"], [role="menu"], [contenteditable="true"]'
+        )) return false;
+
+        const row = link.closest('li[class~="group/project-chat"]');
+        if (!row || row.parentElement?.tagName !== 'OL') return false;
+        if (!row.closest('[role="tabpanel"]')) return false;
+
+        // Avoid accepting a nested link in a different/secondary control.
+        return row.querySelector('a[href*="/c/"]') === link;
+    }
+
+    /**
+     * Identify loaded chat links only from known navigational containers.
+     * On Project overviews we deliberately operate on the Project list,
+     * not any globally visible sidebar links. No screen-position guesses.
+     *
+     * @returns {HTMLAnchorElement[]} Links to selectable chat rows.
+     */
+    function loadedChatLinks() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')]
             .filter(link => Boolean(chatIdFromHref(link.getAttribute('href'))));
-        const marked = links.filter(isSidebarChat);
-        if (marked.length) return marked;
 
-        // Conservative geometry fallback for unlabelled sidebar wrappers.
-        // Do not guess when the window is too narrow or there are too few
-        // entries to distinguish a history list from inline links.
-        if (typeof window.innerWidth !== 'number' || window.innerWidth < 600) {
-            return [];
+        if (/^\/g\/[^/]+\/project\/?$/i.test(location.pathname)) {
+            return links.filter(isProjectChat);
         }
-
-        const maxRight = Math.min(520, window.innerWidth * 0.44);
-        const candidates = links.filter(link => {
-            if (link.closest(
-                'article, [data-message-author-role], ' +
-                '[data-testid^="conversation-turn"], [role="dialog"], ' +
-                '[role="menu"], [contenteditable="true"]'
-            )) return false;
-
-            const rect = link.getBoundingClientRect?.();
-            return rect && rect.width >= 40 && rect.height >= 10 &&
-                rect.left >= 0 && rect.left < maxRight &&
-                rect.right <= maxRight;
-        });
-        if (candidates.length < 3) return [];
-
-        // A sidebar list has links aligned along one left margin. Requiring
-        // a cluster avoids selecting unrelated conversation hyperlinks.
-        const clustered = candidates.filter(link => {
-            const left = link.getBoundingClientRect().left;
-            return candidates.filter(other =>
-                Math.abs(other.getBoundingClientRect().left - left) <= 60
-            ).length >= 3;
-        });
-        return clustered.length >= 3 ? clustered : [];
+        // Existing validated sidebar selectors are retained for other pages.
+        // Unknown DOM structures fail closed rather than offering deletion.
+        return links.filter(isSidebarChat);
     }
 
     /**
@@ -164,7 +160,7 @@
      */
     function loadedChats() {
         const found = new Map();
-        const links = sidebarChatLinks();
+        const links = loadedChatLinks();
         for (const link of links) {
             const id = chatIdFromHref(link.getAttribute('href'));
             if (!id || deleted.has(id)) continue;
@@ -234,8 +230,8 @@
     }
 
     /**
-     * Insert one checkbox for a real sidebar chat. Capture and restore the
-     * few inline styles changed to make space for the checkbox.
+     * Insert one checkbox for a verified sidebar or Project chat. Preserve
+     * and restore the inline styles changed to make space for the checkbox.
      */
     function addCheckbox(id, title, row) {
         const existing = row.querySelector(`.${CONFIG.checkboxClass}`);
@@ -479,14 +475,23 @@
     function diagnosticReport() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')];
         return {
-            scriptVersion: '0.1.1',
-            pageType: location.pathname.includes('/c/') ? 'conversation' : 'other',
+            scriptVersion: '0.1.3',
+            pageType: /^\/g\/[^/]+\/project\/?$/i.test(location.pathname)
+                ? 'project' : (location.pathname.includes('/c/') ? 'conversation' : 'other'),
             conversationLinks: links.length,
             validConversationLinks: links.filter(link =>
                 Boolean(chatIdFromHref(link.getAttribute('href')))
             ).length,
             landmarkConversationLinks: links.filter(isSidebarChat).length,
-            sidebarConversationLinks: sidebarChatLinks().length,
+            sidebarConversationLinks: links.filter(isSidebarChat).length,
+            projectChatLinks: links.filter(isProjectChat).length,
+            loadedChatLinks: loadedChatLinks().length,
+            // Count reasons instead of assuming a layout-based fallback works.
+            excludedMessageLinks: links.filter(link => Boolean(link.closest(
+                '[data-message-author-role], ' +
+                '[data-testid^="conversation-turn"], ' +
+                '[role="dialog"], [role="menu"], [contenteditable="true"]'
+            ))).length,
             historyItems: document.querySelectorAll('li[data-testid^="history-item-"]').length,
             recognizedLoadedChats: loadedChats().size,
             injectedCheckboxes: document.querySelectorAll(`.${CONFIG.checkboxClass}`).length,
