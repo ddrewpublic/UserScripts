@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Chat Bulk Select & Delete (Safe)
 // @namespace    https://github.com/ddrewprivate/UserScripts
-// @version      0.1.4
+// @version      0.1.5
 // @updateURL    https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @downloadURL  https://raw.githubusercontent.com/ddrewpublic/UserScripts/main/ChatGPT_Chat_Bulk_Select_Delete-0.1.0.user.js
 // @description  Select sidebar or Project chats and delete them only after explicit confirmation.
@@ -20,6 +20,7 @@
     // accidental large deletions and rapid-fire requests to ChatGPT.
     const CONFIG = Object.freeze({
         panelId: 'cgpt-chat-bulk-delete-panel',
+        panelPositionKey: 'cgpt-chat-bulk-delete-position-v1',
         checkboxClass: 'cgpt-chat-bulk-checkbox',
         maxBatchSize: 100,
         deleteDelayMs: 900,
@@ -43,6 +44,7 @@
     let lastStatus = 'Select chats from the sidebar or Project list. Nothing is deleted automatically.';
     let visibleCount = 0;
     let selectionListSignature = null; // Avoid rebuilding the preview on scans.
+    let dragState = null; // Current header pointer drag, when active.
 
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -202,6 +204,9 @@
         if (summary) summary.textContent = `${count} selected · ${visibleCount} loaded`;
         if (status) status.textContent = lastStatus;
         refreshSelectionReview();
+        // Selection cannot change in the middle of a deletion batch.
+        shadow.querySelectorAll('[data-action="unselect-one"]')
+            .forEach(button => { button.disabled = running; });
         if (deleteButton) {
             deleteButton.textContent = `Delete (${count})`;
             deleteButton.disabled = running || count === 0;
@@ -209,6 +214,9 @@
         if (stopButton) stopButton.disabled = !running;
         shadow.querySelectorAll('[data-action="select"], [data-action="clear"]')
             .forEach(button => { button.disabled = running; });
+        // If the review list grows while floating near the bottom, keep the
+        // dragged panel accessible instead of letting it leave the viewport.
+        clampPanelPosition();
     }
 
     /**
@@ -229,15 +237,36 @@
         if (signature === selectionListSignature) return;
         selectionListSignature = signature;
 
-        // Replace children only when the actual selection changes. No titles
-        // or chat IDs are sent to the diagnostic clipboard or external code.
+        // Preserve the user's scroll position while updating the list.
+        // Chat titles are always treated as text, never interpreted as HTML.
+        const previousScroll = items.scrollTop;
         items.replaceChildren();
-        for (const [, title] of selected) {
+        for (const [id, title] of selected) {
             const item = document.createElement('li');
-            item.textContent = title;
-            item.title = title;
+            const name = document.createElement('span');
+            name.className = 'selected-chat-title';
+            name.textContent = title;
+            name.title = title;
+
+            // Users can remove one selection here without scrolling back to
+            // its checkbox. This changes selection only; it never deletes.
+            const unselect = document.createElement('button');
+            unselect.type = 'button';
+            unselect.className = 'unselect-one';
+            unselect.dataset.action = 'unselect-one';
+            unselect.textContent = 'Unselect';
+            unselect.setAttribute('aria-label', `Unselect chat: ${title}`);
+            unselect.disabled = running;
+            unselect.addEventListener('click', () => {
+                if (running || !selected.delete(id)) return;
+                refreshCheckboxes();
+                setStatus('One chat unselected.');
+            });
+
+            item.append(name, unselect);
             items.append(item);
         }
+        items.scrollTop = previousScroll;
     }
 
     /** Report progress and errors both visibly and in the browser console. */
@@ -544,7 +573,7 @@
     function diagnosticReport() {
         const links = [...document.querySelectorAll('a[href*="/c/"]')];
         return {
-            scriptVersion: '0.1.4',
+            scriptVersion: '0.1.5',
             pageType: /^\/g\/[^/]+\/project\/?$/i.test(location.pathname)
                 ? 'project' : (location.pathname.includes('/c/') ? 'conversation' : 'other'),
             conversationLinks: links.length,
@@ -581,6 +610,100 @@
         }
     }
 
+    /**
+     * Clamp an explicit floating position to the current viewport.
+     * An undragged panel remains bottom-left anchored by CSS.
+     *
+     * @param {number} left - Desired x-coordinate.
+     * @param {number} top - Desired y-coordinate.
+     */
+    function positionPanel(left, top) {
+        if (!panel?.isConnected || !Number.isFinite(left) || !Number.isFinite(top)) {
+            return;
+        }
+        const rect = panel.getBoundingClientRect();
+        const margin = 8;
+        const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
+        const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
+        panel.style.left = `${Math.max(margin, Math.min(left, maxLeft))}px`;
+        panel.style.top = `${Math.max(margin, Math.min(top, maxTop))}px`;
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+    }
+
+    /** Keep an already moved panel visible as its height or viewport changes. */
+    function clampPanelPosition() {
+        if (panel?.isConnected && panel.style.top) {
+            const rect = panel.getBoundingClientRect();
+            positionPanel(rect.left, rect.top);
+        }
+    }
+
+    /** Store coordinates only, never selection state, chat IDs, or titles. */
+    function rememberPanelPosition() {
+        if (!panel?.isConnected || !panel.style.top) return;
+        try {
+            window.localStorage.setItem(CONFIG.panelPositionKey, JSON.stringify({
+                left: Number.parseFloat(panel.style.left),
+                top: Number.parseFloat(panel.style.top),
+            }));
+        } catch (error) {
+            console.debug(logPrefix, 'Could not save panel position:', error);
+        }
+    }
+
+    /** Restore saved coordinates after the panel is attached and measured. */
+    function restorePanelPosition() {
+        try {
+            const stored = JSON.parse(
+                window.localStorage.getItem(CONFIG.panelPositionKey) || 'null'
+            );
+            if (stored && Number.isFinite(stored.left) && Number.isFinite(stored.top)) {
+                positionPanel(stored.left, stored.top);
+            }
+        } catch (error) {
+            console.debug(logPrefix, 'Could not restore panel position:', error);
+        }
+    }
+
+    /** Begin dragging only with the main pointer on the panel header. */
+    function startPanelDrag(event) {
+        if (!panel?.isConnected || event.button !== 0 || event.isPrimary === false) {
+            return;
+        }
+        // A click on the dismiss button must always dismiss, never drag.
+        if (event.target.closest('button')) return;
+        const rect = panel.getBoundingClientRect();
+        dragState = {
+            pointerId: event.pointerId,
+            offsetX: event.clientX - rect.left,
+            offsetY: event.clientY - rect.top,
+        };
+        positionPanel(rect.left, rect.top);
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.preventDefault(); // Prevent text selection while dragging.
+    }
+
+    /** Move the panel, preserving the original point underneath the pointer. */
+    function movePanelDrag(event) {
+        if (!dragState || dragState.pointerId !== event.pointerId) return;
+        positionPanel(
+            event.clientX - dragState.offsetX,
+            event.clientY - dragState.offsetY
+        );
+    }
+
+    /** Release capture and remember the final location after a drag. */
+    function finishPanelDrag(event) {
+        if (!dragState || dragState.pointerId !== event.pointerId) return;
+        dragState = null;
+        const handle = event.currentTarget;
+        if (handle.hasPointerCapture(event.pointerId)) {
+            handle.releasePointerCapture(event.pointerId);
+        }
+        rememberPanelPosition();
+    }
+
     /** Create a dismissible UI distinct from the Library userscript. */
     function mountPanel() {
         if (dismissed || !document.body || panel?.isConnected) return;
@@ -591,10 +714,13 @@
         selectionListSignature = null; // A new panel needs its own title list.
         shadow.innerHTML = `
             <style>
-                .panel { width:340px; box-sizing:border-box; padding:12px; border:1px solid #777;
+                .panel { width:min(340px, calc(100vw - 16px)); max-height:calc(100vh - 16px);
+                    overflow:auto; box-sizing:border-box; padding:12px; border:1px solid #777;
                     border-radius:12px; background:#252525; color:#f2f2f2;
                     box-shadow:0 6px 24px #0008; font:13px/1.45 system-ui,sans-serif; }
-                .header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+                .header { display:flex; justify-content:space-between; align-items:center;
+                    gap:8px; cursor:move; touch-action:none; user-select:none; }
+                .header button { touch-action:auto; cursor:pointer; }
                 .title { font-weight:700; font-size:14px; }
                 .count { margin:7px 0; color:#dedede; }
                 .selection-review { margin:8px 0; border:1px solid #656565;
@@ -602,11 +728,14 @@
                 .selection-review summary { cursor:pointer; font-weight:600;
                     padding:3px 0; }
                 .selection-review summary:focus-visible { outline:2px solid #9cf; }
-                .selection-list { margin:6px 0 3px 0; padding:0 0 0 22px;
-                    max-height:190px; overflow-y:auto; overflow-x:hidden; }
-                .selection-list li { padding:3px 4px; overflow-wrap:anywhere;
-                    border-bottom:1px solid #424242; }
+                .selection-list { margin:6px 0 3px 0; padding:0;
+                    list-style:none; max-height:190px; overflow-y:auto; overflow-x:hidden; }
+                .selection-list li { display:flex; align-items:center; gap:7px;
+                    padding:4px 2px; border-bottom:1px solid #424242; }
                 .selection-list li:last-child { border-bottom:0; }
+                .selected-chat-title { flex:1; min-width:0; overflow-wrap:anywhere; }
+                .unselect-one { flex-shrink:0; padding:3px 6px;
+                    font-size:11px; background:#484848; }
                 .buttons { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
                 button { cursor:pointer; background:#353535; color:#fff; border:1px solid #777;
                     border-radius:7px; padding:8px; font:inherit; }
@@ -623,8 +752,9 @@
                     border-color:#555; background:transparent; }
             </style>
             <section class="panel" aria-label="Chat bulk selection and deletion">
-                <div class="header">
-                    <div class="title">Chat bulk selection</div>
+                <div class="header" data-part="drag-handle"
+                    title="Drag to move this panel">
+                    <div class="title">Chat bulk selection · drag to move</div>
                     <button type="button" class="dismiss" data-action="dismiss"
                         aria-label="Hide chat bulk selection panel" title="Hide until reload">×</button>
                 </div>
@@ -659,7 +789,16 @@
         shadow.querySelector('[data-action="diagnostics"]').addEventListener('click', () => {
             copyDiagnostics().catch(error => setStatus(error.message, true));
         });
+        // Only the header initiates movement; all other controls keep
+        // their normal click, keyboard, and scrolling behaviour.
+        const handle = shadow.querySelector('[data-part="drag-handle"]');
+        handle.addEventListener('pointerdown', startPanelDrag);
+        handle.addEventListener('pointermove', movePanelDrag);
+        handle.addEventListener('pointerup', finishPanelDrag);
+        handle.addEventListener('pointercancel', finishPanelDrag);
+        handle.addEventListener('lostpointercapture', finishPanelDrag);
         document.body.append(panel);
+        restorePanelPosition();
         refreshPanel();
     }
 
@@ -669,6 +808,10 @@
         scan();
         const observer = new MutationObserver(scheduleScan);
         observer.observe(document.body, {childList: true, subtree: true});
+        window.addEventListener('resize', () => {
+            clampPanelPosition();
+            rememberPanelPosition();
+        });
         setInterval(() => {
             if (!dismissed) {
                 mountPanel();
